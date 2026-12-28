@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Terrain City Generator",
     "author": "Claude",
-    "version": (4, 1, 0),
+    "version": (4, 2, 0),
     "blender": (3, 6, 0),
     "location": "3D View > Sidebar (N) > City",
     "description": "Cities from empties on a terrain, merged when close, linked by highways",
@@ -1038,6 +1038,89 @@ def dashes(pts, length, gap):
     return out
 
 
+# ---------------------------------------------------------------- elevated roads
+def snap_to_road(p, lines, reach):
+    """Nearest point on a ground road centre line within reach, else p."""
+    best, dist = p, reach
+    for pts, _width, _kind in lines:
+        for a, b in zip(pts, pts[1:]):
+            ab = b - a
+            t = max(0.0, min(1.0, (p - a).dot(ab) / max(ab.length_squared, EPS)))
+            q = a + ab * t
+            if (p - q).length < dist:
+                best, dist = q, (p - q).length
+    return best
+
+
+def elevated_profile(terrain, pts, width, height, ramp, lift, closed):
+    """Deck points (x, y, z) along a 2D line: ramp up, stay level, ramp down."""
+    along = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        along.append(along[-1] + (b - a).length)
+    total = along[-1]
+    if not closed and total < ramp * 2:  # too short: lower it, keep the grade
+        height *= total / (ramp * 2)
+        ramp = total * 0.5
+    ground = []
+    for i, p in enumerate(pts):
+        d = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        n = Vector((-d.y, d.x)) * width * 0.5
+        # same height rule as ground roads, so ramp feet meet them flush
+        zl, zc, zr = (terrain.height_or_near(q.x, q.y)
+                      for q in (p + n, p, p - n))
+        ground.append(max(zc, (zl + zr) * 0.5))
+
+    def window(values, reduce, reach=40.0):
+        return [reduce([v for v, t in zip(values, along) if abs(t - u) <= reach])
+                for u in along]
+
+    # smooth line over the hills that never dips below the ground
+    top = window(window(ground, max), lambda v: sum(v) / len(v))
+    out = []
+    for p, g, t, u in zip(pts, ground, top, along):
+        f = 1.0 if closed else max(0.0, min(1.0, u / ramp, (total - u) / ramp))
+        f = f * f * (3 - 2 * f)
+        out.append(Vector((p.x, p.y, g + (max(t, g) - g + height) * f + lift)))
+    return out
+
+
+def offset_line(pts, side):
+    out = []
+    for i, p in enumerate(pts):
+        d = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).xy.normalized()
+        out.append((p.x - d.y * side, p.y + d.x * side, p.z))
+    return out
+
+
+def add_pillars(terrain, deck, width, depth, spacing, roads, verts, faces):
+    """Columns with a cap beam; moved along the deck to miss ground roads."""
+    size = max(1.2, width * 0.14)
+    total, u = length_of(deck), spacing * 0.5
+    while u < total:
+        for shift in (0.0, 0.2, -0.2, 0.4, -0.4):
+            v = max(0.0, min(total, u + shift * spacing))
+            p, d, _ = point_at(deck, v)
+            ground = terrain.height_or_near(p.x, p.y)
+            under = p.z - depth
+            if under - ground < 1.5 or roads.hit(p.xy, size):
+                continue
+            d = d.xy.normalized()
+            n = Vector((-d.y, d.x))
+
+            def rect(half_along, half_across):
+                a, b = d * half_along, n * half_across
+                c = p.xy
+                return [c - a - b, c + a - b, c + a + b, c - a + b]
+
+            cap = min(0.8, (under - ground) * 0.3)
+            add_box(verts, faces, rect(size * 0.5, size * 0.5),
+                    ground - 1.0, under - cap)
+            add_box(verts, faces, rect(size * 0.6, width * 0.42),
+                    under - cap, under + 0.05)
+            break
+        u += spacing
+
+
 # ---------------------------------------------------------------- buildings
 def hierarchy(obj):
     yield obj
@@ -1291,6 +1374,8 @@ def generate(context):
         highway_count += 1
 
     for obj in drawn:
+        if obj.citygen_elevated:
+            continue  # built separately, above the ground network
         width = obj.citygen_width or street_w
         kind = 1 if width >= highway_w else 2  # 2: drawn narrow road
         lines += [(pts, width, kind) for pts in curve_polylines(obj)]
@@ -1368,6 +1453,47 @@ def generate(context):
         for a, b in zip(pts, pts[1:]):
             roads.add(a, b, width * 0.5)
 
+    deck_depth = 1.2
+    pillar_v, pillar_f, decks = [], [], []
+    for obj in drawn:
+        if not obj.citygen_elevated:
+            continue
+        width = obj.citygen_width or highway_w
+        closed = any(sp.use_cyclic_u for sp in obj.data.splines)
+        for pts in curve_polylines(obj):
+            if not closed:  # ramp feet join a ground road if one is near
+                pts = ([snap_to_road(pts[0], lines, 20.0)] + pts[1:-1] +
+                       [snap_to_road(pts[-1], lines, 20.0)])
+            deck = elevated_profile(
+                terrain, respace(pts, s.road_step), width, obj.citygen_height,
+                obj.citygen_ramp, lift + 0.03, closed)
+            decks.append((obj, deck, width))
+    # pillars avoid ground roads, so place them all before adding the decks
+    for _obj, deck, width in decks:
+        add_pillars(terrain, deck, width, deck_depth, s.pillar_spacing,
+                    roads, pillar_v, pillar_f)
+    if decks:
+        flat = profile_object("CG Auto Marking", [(-0.15, 0), (0.15, 0)])
+        barrier = profile_object("CG Auto Barrier",
+                                 [(-0.2, -0.1), (-0.2, 1.0),
+                                  (0.2, 1.0), (0.2, -0.1)])
+    for obj, deck, width in decks:
+        profile = road_profile(f"CG Auto Deck {width:.1f}", width, 0.0,
+                               deck_depth)
+        curve_object("CG Elevated Roads", [[(p.x, p.y, p.z) for p in deck]],
+                     profile, dark, out)
+        curve_object("CG Barriers",
+                     [offset_line(deck, side * (width * 0.5 - 0.2))
+                      for side in (1, -1)], barrier, concrete, out)
+        if s.markings:
+            curve_object("CG Elevated Markings",
+                         [[(p.x, p.y, p.z + 0.08) for p in dash]
+                          for dash in dashes(deck, 6, 4)], flat, paint, out)
+        for a, b in zip(deck, deck[1:]):  # no buildings under or through
+            roads.add(a.xy, b.xy, width * 0.5)
+    if pillar_v:
+        mesh_object("CityGen Pillars", pillar_v, pillar_f, [concrete], out)
+
     occ = Occupancy(s.block_size)
     found_v, found_f = [], []
     count = 0
@@ -1399,7 +1525,8 @@ def signature(context):
     return (shape, flat(s.terrain.matrix_world),
             tuple((e.name, flat(e.matrix_world), round(e.citygen_radius, 2))
                   for e in get_city_empties(s.terrain)),
-            tuple((o.name, o.citygen_width, tuple(
+            tuple((o.name, o.citygen_width, o.citygen_elevated,
+                   o.citygen_height, o.citygen_ramp, tuple(
                 tuple(round(v, 2) for p in line for v in p)
                 for line in curve_polylines(o)))
                   for o in get_road_curves(s.terrain)))
@@ -1473,6 +1600,8 @@ class CityGenSettings(bpy.types.PropertyGroup):
     merge_gap: FloatProperty(name="Merge Distance", default=30, min=0, unit='LENGTH',
                              description="Cities whose edges are closer than this merge")
     markings: BoolProperty(name="Lane Markings", default=True)
+    pillar_spacing: FloatProperty(name="Pillar Spacing", default=30, min=5,
+                                  unit='LENGTH')
     building_scale: FloatProperty(name="Scale", default=1.0, min=0.01)
     building_gap: FloatProperty(name="Gap", default=2.0, min=0, unit='LENGTH')
     setback: FloatProperty(name="Setback", default=1.5, min=0, unit='LENGTH')
@@ -1531,6 +1660,40 @@ class CITYGEN_OT_add_city(bpy.types.Operator):
             obj.select_set(False)
         empty.select_set(True)
         context.view_layer.objects.active = empty
+        return {'FINISHED'}
+
+
+class CITYGEN_OT_add_elevated(bpy.types.Operator):
+    bl_idname = "citygen.add_elevated"
+    bl_label = "Add Elevated Road at 3D Cursor"
+    bl_description = "Adds a road curve; edit its points to route it"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        terrain = context.scene.citygen.terrain
+        if terrain is None:
+            self.report({'ERROR'}, "Pick a terrain first")
+            return {'CANCELLED'}
+        if context.mode != 'OBJECT':
+            self.report({'ERROR'}, "Switch to Object Mode")
+            return {'CANCELLED'}
+        data = bpy.data.curves.new("Elevated Road", 'CURVE')
+        data.dimensions = '3D'
+        spline = data.splines.new('BEZIER')
+        spline.bezier_points.add(2)
+        for point, x in zip(spline.bezier_points, (-150, 0, 150)):
+            point.co = (x, 0, 0)
+            point.handle_left_type = point.handle_right_type = 'AUTO'
+        obj = bpy.data.objects.new("Elevated Road", data)
+        context.collection.objects.link(obj)
+        obj.parent = terrain
+        context.view_layer.update()
+        obj.matrix_world = Matrix.Translation(context.scene.cursor.location)
+        obj.citygen_elevated = True
+        for other in context.selected_objects:
+            other.select_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
         return {'FINISHED'}
 
 
@@ -1611,11 +1774,16 @@ class CITYGEN_PT_panel(bpy.types.Panel):
         col.prop(s, "terrain")
         col.prop(s, "buildings")
         col.operator("citygen.add_city", icon='EMPTY_AXIS')
+        col.operator("citygen.add_elevated", icon='CURVE_BEZCURVE')
         obj = context.object
         if obj and obj.type == 'EMPTY' and s.terrain and obj.parent == s.terrain:
             col.prop(obj, "citygen_radius")
         if obj and obj.type == 'CURVE' and s.terrain and obj.parent == s.terrain:
             col.prop(obj, "citygen_width")
+            col.prop(obj, "citygen_elevated")
+            if obj.citygen_elevated:
+                col.prop(obj, "citygen_height")
+                col.prop(obj, "citygen_ramp")
 
         for title, props in (
                 ("Cities", ("seed", "block_size", "street_width", "max_slope",
@@ -1627,7 +1795,7 @@ class CITYGEN_PT_panel(bpy.types.Panel):
                                "downtown", "max_foundation", "front_rotation")),
                 ("Road Curves", ("street_profile", "highway_profile",
                                  "corner_radius", "road_step", "road_offset",
-                                 "skirt_depth", "markings"))):
+                                 "skirt_depth", "markings", "pillar_spacing"))):
             box = layout.box()
             box.label(text=title)
             for name in props:
@@ -1639,7 +1807,7 @@ class CITYGEN_PT_panel(bpy.types.Panel):
 
 
 classes = (CityGenSettings, CITYGEN_OT_generate, CITYGEN_OT_add_city,
-           CITYGEN_OT_clear, CITYGEN_OT_demo, CITYGEN_PT_panel)
+           CITYGEN_OT_add_elevated, CITYGEN_OT_clear, CITYGEN_OT_demo, CITYGEN_PT_panel)
 
 
 def register():
@@ -1650,7 +1818,15 @@ def register():
         name="City Radius", default=120, min=10, unit='LENGTH')
     bpy.types.Object.citygen_width = FloatProperty(
         name="Road Width", default=0, min=0, unit='LENGTH',
-        description="0 = street width")
+        description="0 = street width (elevated: highway width)")
+    bpy.types.Object.citygen_elevated = BoolProperty(
+        name="Elevated", default=False,
+        description="Build this curve as a bridge road with ramps and pillars")
+    bpy.types.Object.citygen_height = FloatProperty(
+        name="Height", default=10, min=2, unit='LENGTH')
+    bpy.types.Object.citygen_ramp = FloatProperty(
+        name="Ramp Length", default=120, min=5, unit='LENGTH',
+        description="Length of the climb at each end")
     bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
 
 
@@ -1661,6 +1837,9 @@ def unregister():
         bpy.app.timers.unregister(run_auto_update)
     del bpy.types.Object.citygen_radius
     del bpy.types.Object.citygen_width
+    del bpy.types.Object.citygen_elevated
+    del bpy.types.Object.citygen_height
+    del bpy.types.Object.citygen_ramp
     del bpy.types.Scene.citygen
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
