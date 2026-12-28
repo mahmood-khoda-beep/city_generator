@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Terrain City Generator",
     "author": "Claude",
-    "version": (4, 0, 0),
+    "version": (4, 0, 1),
     "blender": (3, 6, 0),
     "location": "3D View > Sidebar (N) > City",
     "description": "Cities from empties on a terrain, merged when close, linked by highways",
@@ -1037,6 +1037,12 @@ def prototypes(collection):
             continue
         base = root.matrix_world.copy()
         base.translation = (0, 0, 0)
+        # Turn the building about Z so its own -Y axis is the front, however
+        # it is rotated in the source collection. Skipped when that axis points
+        # almost straight up or down (Y-up imports), as it cannot face a road.
+        y = base.to_3x3() @ Vector((0, 1, 0))
+        if y.xy.length > 0.1 * y.length:
+            base = Matrix.Rotation(-math.atan2(-y.x, y.y), 4, 'Z') @ base
         shift = base @ root.matrix_world.inverted()
         corners = [shift @ o.matrix_world @ Vector(c)
                    for o in hierarchy(root) if o.type == 'MESH'
