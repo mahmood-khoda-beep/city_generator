@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Terrain City Generator",
     "author": "Claude",
-    "version": (4, 0, 1),
+    "version": (4, 1, 0),
     "blender": (3, 6, 0),
     "location": "3D View > Sidebar (N) > City",
     "description": "Cities from empties on a terrain, merged when close, linked by highways",
@@ -303,6 +303,22 @@ def resample(pts, step):
     for a, b in zip(pts, pts[1:]):
         n = max(1, math.ceil((b - a).length / step))
         out += [a.lerp(b, i / n) for i in range(1, n + 1)]
+    return out
+
+
+def respace(pts, step, corner=math.radians(35)):
+    """Evenly spaced points about `step` apart, keeping ends and sharp corners."""
+    out, start = [pts[0]], 0
+    for k in range(1, len(pts)):
+        if k < len(pts) - 1 and (pts[k] - pts[k - 1]).xy.angle(
+                (pts[k + 1] - pts[k]).xy, 0.0) <= corner:
+            continue
+        run = pts[start:k + 1]
+        total = length_of(run)
+        n = max(1, math.ceil(total / step - 0.01))
+        out += [point_at(run, total * i / n)[0] for i in range(1, n)]
+        out.append(pts[k])
+        start = k
     return out
 
 
@@ -1319,13 +1335,15 @@ def generate(context):
             s.street_profile or auto_street)
         if abs(width - (highway_w if big else street_w)) > 0.01:
             profile = road_profile(f"CG Auto {width:.1f}", width, 0.0, depth)
-        pts = resample(c["trimmed"], s.road_step)
+        road = drape(terrain, respace(c["trimmed"], s.road_step),
+                     width, lift, big)
         label = "CG Highways" if big else "CG Streets"
-        splines[(profile, dark if big else asphalt, label)].append(
-            drape(terrain, pts, width, lift, big))
+        splines[(profile, dark if big else asphalt, label)].append(road)
         if s.markings:
-            for dash in dashes(pts, 6 if big else 3, 4 if big else 3):
-                marks.append(drape(terrain, resample(dash, 1.5), width, lift + 0.08, big))
+            # cut from the road itself, so dashes stay on it at any spacing
+            for dash in dashes([Vector(p) for p in road],
+                               6 if big else 3, 4 if big else 3):
+                marks.append([(p.x, p.y, p.z + 0.08, p.w) for p in dash])
     for (profile, mat, label), group in splines.items():
         curve_object(label, group, profile, mat, out)
 
@@ -1342,6 +1360,7 @@ def generate(context):
     if kerbs:
         kerb = profile_object("CG Auto Kerb", [(-0.2, -depth), (-0.2, 0.15),
                                                (0.2, 0.15), (0.2, -depth)])
+        kerbs = [respace(line, s.road_step) for line in kerbs]
         curve_object("CG Junction Curves", kerbs, kerb, concrete, out)
 
     roads = SegmentIndex(s.block_size)
@@ -1425,8 +1444,10 @@ class CityGenSettings(bpy.types.PropertyGroup):
     block_size: FloatProperty(name="Block Size", default=45, min=10, unit='LENGTH')
     street_width: FloatProperty(name="Street Width", default=8, min=1, unit='LENGTH')
     highway_width: FloatProperty(name="Highway Width", default=14, min=2, unit='LENGTH')
-    road_step: FloatProperty(name="Road Detail", default=2.5, min=0.5, unit='LENGTH',
-                             description="Spacing of curve points; smaller is smoother")
+    road_step: FloatProperty(
+        name="Point Distance", default=2.5, min=0.5, unit='LENGTH',
+        description="Distance between curve points (roads, highways, junction "
+                    "curves). Smaller follows hills and bends more closely")
     road_offset: FloatProperty(name="Road Lift", default=0.25, min=0.001, unit='LENGTH')
     skirt_depth: FloatProperty(name="Skirt Depth", default=0.8, min=0, unit='LENGTH')
     corner_radius: FloatProperty(name="Corner Radius", default=4, min=0, unit='LENGTH')
