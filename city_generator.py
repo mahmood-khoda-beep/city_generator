@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Terrain City Generator",
     "author": "Claude",
-    "version": (4, 2, 0),
+    "version": (4, 3, 0),
     "blender": (3, 6, 0),
     "location": "3D View > Sidebar (N) > City",
     "description": "Cities from empties on a terrain, merged when close, linked by highways",
@@ -27,6 +27,7 @@ OUTPUT_NAME = "CityGen Output"
 PROFILES_NAME = "CityGen Profiles"
 TAG = "citygen"
 EPS = 1e-4
+_state = {"signature": None, "busy": False, "ends": []}
 
 
 # ---------------------------------------------------------------- terrain
@@ -1039,17 +1040,162 @@ def dashes(pts, length, gap):
 
 
 # ---------------------------------------------------------------- elevated roads
-def snap_to_road(p, lines, reach):
-    """Nearest point on a ground road centre line within reach, else p."""
-    best, dist = p, reach
-    for pts, _width, _kind in lines:
+def bezier2d(p0, p1, p2, p3):
+    """Cubic curve in the XY plane, about one point every 5 m."""
+    n = max(8, int((p3 - p0).length / 5.0))
+    return [p.xy for p in interpolate_bezier(p0.to_3d(), p1.to_3d(),
+                                             p2.to_3d(), p3.to_3d(), n)]
+
+
+def blend_highway(lines, foot, out_dir, reach, blend):
+    """Lead a nearby highway into an elevated road end. True on success.
+
+    Near the highway's end, that end is re-routed into the ramp (instead of
+    into the city). Alongside the middle of a highway, a branch is added.
+    """
+    near = []
+    for k, (pts, width, kind) in enumerate(lines):
+        if kind != 1:
+            continue
+        u = 0.0
         for a, b in zip(pts, pts[1:]):
-            ab = b - a
-            t = max(0.0, min(1.0, (p - a).dot(ab) / max(ab.length_squared, EPS)))
-            q = a + ab * t
-            if (p - q).length < dist:
-                best, dist = q, (p - q).length
-    return best
+            d, seg = seg_dist(foot, a, b), b - a
+            if d <= reach:
+                t = (foot - a).dot(seg) / max(seg.length_squared, EPS)
+                near.append((d, k, u + seg.length * max(0.0, min(1.0, t))))
+            u += seg.length
+    for _d, k, u in sorted(near):
+        pts, width, kind = lines[k]
+        total = length_of(pts)
+        terminus = min(u, total - u) <= 150.0
+        if u < total - u:  # measure towards the nearer end
+            pts, u = pts[::-1], total - u
+        # pick a point ahead of the ramp end, so the curve has no loop;
+        # first away from the highway's end, else merge from the other side
+        for shortest in (blend, blend * 0.4):
+            for forward in (True, False):
+                v = u
+                while 0.0 < v < total:
+                    c, heading, _ = point_at(pts, v)
+                    gap = c - foot
+                    if (gap.length >= shortest and
+                            gap.normalized().dot(out_dir) > 0.5):
+                        if not forward:
+                            heading = -heading
+                        h = gap.length * 0.4
+                        curve = bezier2d(c, c + heading * h,
+                                         foot + out_dir * h, foot)
+                        if heading.dot(out_dir) > -0.3:
+                            break  # would arrive against the ramp direction
+                        if terminus and forward:
+                            kept = cut(pts, 0.0, total - v)
+                            lines[k] = (kept[:-1] + curve, width, kind)
+                        else:
+                            lines.append((curve, width, kind))
+                        return True
+                    v += -5.0 if forward else 5.0
+    return False
+
+
+def crosses_road(curve, lines, width):
+    """True if a link cuts across or runs along a road before its far end."""
+    goal = curve[-1]
+    for pts, other, _kind in lines:
+        clear = (width + other) * 0.5
+        alongside = 0.0  # length spent overlapping this road
+        for a, b in zip(curve, curve[1:]):
+            p = (a + b) * 0.5
+            if ((p - goal).length > clear + 8.0 and
+                    any(seg_dist(p, c, d) < clear
+                        for c, d in zip(pts, pts[1:]))):
+                alongside += (b - a).length
+        if alongside > 14.0:
+            return True
+        for c, d in zip(pts, pts[1:]):
+            for a, b in zip(curve, curve[1:]):
+                hit = intersect_line_line_2d(a, b, c, d)
+                if hit is not None and (hit - goal).length > 1.0:
+                    return True
+    return False
+
+
+def ground_link(lines, foot, out_dir, targets, width, reach, min_ahead):
+    """Curve from a ramp foot to the best road ahead of it, or None.
+
+    Prefers close and straight ahead; meets the side of a road at 45 degrees
+    or more, so a proper junction can be built there, and never cuts across
+    another road on the way.
+    """
+    found = []
+    for pts, _width, _kind in lines[:targets]:
+        for a, b in zip(pts, pts[1:]):
+            length = (b - a).length
+            if length < EPS:
+                continue
+            n = max(1, int(length / 5.0))
+            for i in range(n + 1):
+                q = a.lerp(b, i / n)
+                if (len(pts) == 2 and 0 < i < n and
+                        min(i, n - i) * length / n < 20.0):
+                    continue  # too close to a street corner for two junctions
+                gap = q - foot
+                if not 25.0 <= gap.length <= reach:
+                    continue
+                d = gap / gap.length
+                ahead = d.dot(out_dir)
+                # only a road's real end may be met head on
+                end = ((i == 0 and a is pts[0]) or
+                       (i == n and b is pts[-1]))
+                if ahead < min_ahead or (not end and
+                                   abs(d.dot((b - a) / length)) > 0.7):
+                    continue
+                value = gap.length * (1.0 + 3.0 * (1.0 - ahead))
+                found.append((value, len(found), q))
+    for _value, _n, q in sorted(found):
+        mid = foot + out_dir * ((q - foot).length * 0.5)
+        curve = bezier2d(foot, foot.lerp(mid, 2 / 3), q.lerp(mid, 2 / 3), q)
+        if not crosses_road(curve, lines, width):
+            return curve
+    return None
+
+
+def connect_elevated(lines, pts, width, s, targets):
+    """Join both ends of an elevated road to the ground network.
+
+    Changes `lines` and returns (deck line, [how each end was joined]).
+    """
+    joined = []
+    for _ in range(2):  # work on the last point, then flip
+        how = None
+        # first a short link straight ahead, then search wider and wider
+        for reach, min_ahead in ((150.0, 0.5), (400.0, 0.2),
+                                 (float('inf'), -0.5)):
+            for back in (0.0, 35.0, 70.0):  # pull the ramp back to make room
+                total = length_of(pts)
+                if back > total * 0.4:
+                    break
+                trial = cut(pts, 0.0, back) if back else pts
+                foot = trial[-1]
+                before = point_at(trial, max(0.0, length_of(trial) - 10.0))[0]
+                out_dir = (foot - before).normalized()
+                if not back and reach == 150.0 and blend_highway(
+                        lines, foot, out_dir, s.highway_reach,
+                        max(60.0, width * 5)):
+                    how = "highway"
+                else:
+                    link = ground_link(lines, foot, out_dir, targets, width,
+                                       reach, min_ahead)
+                    if link:
+                        lines.append((link, width, 2))
+                        how = "junction"
+                if how:
+                    pts = trial
+                    break
+            if how:
+                break
+        joined.append(how or "open")
+        pts = pts[::-1]
+    return pts, joined
 
 
 def elevated_profile(terrain, pts, width, height, ramp, lift, closed):
@@ -1380,6 +1526,20 @@ def generate(context):
         kind = 1 if width >= highway_w else 2  # 2: drawn narrow road
         lines += [(pts, width, kind) for pts in curve_polylines(obj)]
 
+    elevated, ends = [], []
+    targets = len(lines)  # ramps may join these roads, not each other's links
+    for obj in drawn:
+        if not obj.citygen_elevated:
+            continue
+        width = obj.citygen_width or highway_w
+        closed = any(sp.use_cyclic_u for sp in obj.data.splines)
+        for pts in curve_polylines(obj):
+            if not closed:
+                pts, joined = connect_elevated(lines, pts, width, s, targets)
+                ends += joined
+            elevated.append((obj, pts, width, closed))
+    _state["ends"] = ends
+
     nodes, edges = split_at_crossings(lines)
     # first pass finds the junctions, so each can get a level base
     chains, junctions = make_chains(nodes, edges)
@@ -1455,19 +1615,11 @@ def generate(context):
 
     deck_depth = 1.2
     pillar_v, pillar_f, decks = [], [], []
-    for obj in drawn:
-        if not obj.citygen_elevated:
-            continue
-        width = obj.citygen_width or highway_w
-        closed = any(sp.use_cyclic_u for sp in obj.data.splines)
-        for pts in curve_polylines(obj):
-            if not closed:  # ramp feet join a ground road if one is near
-                pts = ([snap_to_road(pts[0], lines, 20.0)] + pts[1:-1] +
-                       [snap_to_road(pts[-1], lines, 20.0)])
-            deck = elevated_profile(
-                terrain, respace(pts, s.road_step), width, obj.citygen_height,
-                obj.citygen_ramp, lift + 0.03, closed)
-            decks.append((obj, deck, width))
+    for obj, pts, width, closed in elevated:
+        deck = elevated_profile(
+            terrain, respace(pts, s.road_step), width, obj.citygen_height,
+            obj.citygen_ramp, lift + 0.03, closed)
+        decks.append((obj, deck, width))
     # pillars avoid ground roads, so place them all before adding the decks
     for _obj, deck, width in decks:
         add_pillars(terrain, deck, width, deck_depth, s.pillar_spacing,
@@ -1506,7 +1658,7 @@ def generate(context):
 
 
 # ---------------------------------------------------------------- auto update
-_state = {"signature": None, "busy": False}
+
 
 
 def signature(context):
@@ -1600,6 +1752,9 @@ class CityGenSettings(bpy.types.PropertyGroup):
     merge_gap: FloatProperty(name="Merge Distance", default=30, min=0, unit='LENGTH',
                              description="Cities whose edges are closer than this merge")
     markings: BoolProperty(name="Lane Markings", default=True)
+    highway_reach: FloatProperty(
+        name="Highway Blend Distance", default=100, min=0, unit='LENGTH',
+        description="A highway this close to an elevated road end leads into it")
     pillar_spacing: FloatProperty(name="Pillar Spacing", default=30, min=5,
                                   unit='LENGTH')
     building_scale: FloatProperty(name="Scale", default=1.0, min=0.01)
@@ -1636,6 +1791,12 @@ class CITYGEN_OT_generate(bpy.types.Operator):
         self.report({'INFO'}, f"{n_city} cities, {n_road} highways, "
                               f"{n_junction} junctions, {n_build} buildings, "
                               f"steepest highway {grade * 100:.0f}%")
+        ends = _state["ends"]
+        if ends:
+            self.report({'WARNING' if "open" in ends else 'INFO'},
+                        f"Elevated road ends: {ends.count('highway')} to highway, "
+                        f"{ends.count('junction')} to junction, "
+                        f"{ends.count('open')} not connected")
         return {'FINISHED'}
 
 
@@ -1790,7 +1951,7 @@ class CITYGEN_PT_panel(bpy.types.Panel):
                             "merge_gap")),
                 ("Highways", ("highway_width", "highway_grade",
                               "highway_smoothing", "shoulder_blend",
-                              "slope_avoidance", "extra_highways")),
+                              "slope_avoidance", "extra_highways", "highway_reach")),
                 ("Buildings", ("building_scale", "building_gap", "setback",
                                "downtown", "max_foundation", "front_rotation")),
                 ("Road Curves", ("street_profile", "highway_profile",
