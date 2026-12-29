@@ -11,7 +11,7 @@ from .geometry import SegmentIndex, respace
 from .grading import (flatten_terrain,
     highway_profile_heights,
     show_graded_terrain)
-from .highways import astar, highway_links
+from .highways import astar, follow_existing, highway_links
 from .junctions import (build_surface,
     junction_shapes,
     kerb_lines,
@@ -79,13 +79,16 @@ def generate(context):
         for a, b in city.edges:
             lines.append(([city.nodes[a], city.nodes[b]], street_w, 0))
 
-    highway_count = 0
+    highway_count, built = 0, []
     for i, j in highway_links(cities, s.extra_highways):
         a, b = cities[i], cities[j]
         # join the two street intersections that face each other
         na = min(a.nodes.values(), key=lambda p: (p - b.center).length)
         nb = min(b.nodes.values(), key=lambda p: (p - na).length)
-        lines.append((astar(terrain, cities, na, nb, s), highway_w, 1))
+        for piece in follow_existing(astar(terrain, cities, na, nb, s), built,
+                                     highway_w * 1.5):
+            built.append(piece)
+            lines.append((piece, highway_w, 1))
         highway_count += 1
 
     for obj in drawn:

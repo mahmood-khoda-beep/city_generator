@@ -5,11 +5,16 @@ import math
 from mathutils import Vector
 
 
-def seg_dist(p, a, b):
+def closest(p, a, b):
+    """Point on segment a-b nearest to p."""
     ab = b - a
     ll = ab.length_squared
     t = 0.0 if ll == 0 else max(0.0, min(1.0, (p - a).dot(ab) / ll))
-    return (p - (a + ab * t)).length
+    return a + ab * t
+
+
+def seg_dist(p, a, b):
+    return (p - closest(p, a, b)).length
 
 
 class SegmentIndex:

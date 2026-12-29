@@ -4,6 +4,8 @@ import heapq
 import math
 from mathutils import Vector
 
+from .geometry import closest, length_of, resample
+
 
 def astar(terrain, cities, start, goal, s):
     """Cheapest route over the terrain: avoids steep ground and city blocks."""
@@ -85,3 +87,47 @@ def highway_links(cities, extra):
         else:
             rest.append((i, j))
     return tree + rest[:extra]
+
+
+def follow_existing(path, built, reach):
+    """
+    The parts of a new highway that need building. Where it would run alongside
+    an earlier one it uses that road instead: two highways close together but
+    not identical overlap and give long, broken junctions.
+    """
+    fine = resample(path, reach * 0.25)
+    pieces, run = [], [fine[0]]  # run: the piece being built
+    on = None  # (line index, point) of the road being used instead
+    for k in range(1, len(fine) - 1):
+        p = fine[k]
+        ahead = (fine[k + 1] - fine[k - 1]).normalized()
+        best = None
+        for li, line in enumerate(built):
+            following = on is not None and on[0] == li
+            for a, b in zip(line, line[1:]):
+                q = closest(p, a, b)
+                d = (p - q).length
+                if d > (reach * 1.3 if following else reach):
+                    continue
+                # joining needs a similar direction, so crossings stay crossings
+                if not following and abs(ahead.dot((b - a).normalized())) < 0.8:
+                    continue
+                if best is None or d < best[0]:
+                    best = (d, li, q)
+        if best is None:
+            if on is not None:  # leave the earlier road
+                run, on = [on[1]], None
+            run.append(p)
+            continue
+        _, li, q = best
+        if on is None:  # join it, at an angle rather than a hook
+            while len(run) > 1 and (run[-1] - q).length < reach * 1.2:
+                run.pop()
+            pieces.append(run + [q])
+        elif on[0] != li:  # move over to another road
+            pieces.append([on[1], q])
+        on = (li, q)
+    if on is not None:
+        run = [on[1]]
+    pieces.append(run + [fine[-1]])
+    return [r for r in pieces if len(r) > 1 and length_of(r) > 1.0]
