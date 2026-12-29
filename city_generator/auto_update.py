@@ -23,7 +23,8 @@ def signature(context):
         return tuple(round(v, 3) for row in m for v in row)
 
     return (shape, flat(s.terrain.matrix_world),
-            tuple((e.name, flat(e.matrix_world), round(e.citygen_radius, 2))
+            tuple((e.name, flat(e.matrix_world), round(e.citygen_city_radius, 2),
+                   e.citygen_connections)
                   for e in get_city_empties(s.terrain)),
             tuple((o.name, o.citygen_width, tuple(
                 tuple(round(v, 2) for p in line for v in p)

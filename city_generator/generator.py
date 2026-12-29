@@ -5,7 +5,10 @@ import random
 from mathutils import Vector
 
 from .buildings import Occupancy, place_buildings, prototypes
-from .cities import City, get_city_empties, merge_cities
+from .cities import (City,
+    get_city_empties,
+    make_sphere,
+    merge_cities)
 from .constants import OUTPUT_NAME
 from .geometry import SegmentIndex, respace
 from .grading import (flatten_terrain,
@@ -54,9 +57,11 @@ def generate(context):
     out = output_collection(scene)
     rng = random.Random(s.seed)
 
-    sites = [(e.matrix_world.translation.xy.copy(), e.citygen_radius)
+    for e in empties:
+        make_sphere(e)
+    sites = [(e.matrix_world.translation.xy.copy(), e.citygen_city_radius)
              for e in empties]
-    cities = []
+    cities, limits = [], []
     for members, links in merge_cities(sites, s.merge_gap):
         big = max(members, key=lambda i: sites[i][1])
         angle = empties[big].matrix_world.to_euler().z   # rotate empty = rotate grid
@@ -64,6 +69,8 @@ def generate(context):
         city.build_grid(terrain, s)
         if city.edges:
             cities.append(city)
+            # merged cities act as one: the largest setting counts
+            limits.append(max(empties[i].citygen_connections for i in members))
     if not cities and not drawn:
         raise ValueError("No streets fit. Check city radius, block size, "
                          "max slope and that empties are over the terrain")
@@ -80,7 +87,7 @@ def generate(context):
             lines.append(([city.nodes[a], city.nodes[b]], street_w, 0))
 
     highway_count, built = 0, []
-    for i, j in highway_links(cities, s.extra_highways):
+    for i, j in highway_links(cities, limits):
         a, b = cities[i], cities[j]
         # join the two street intersections that face each other
         na = min(a.nodes.values(), key=lambda p: (p - b.center).length)

@@ -40,7 +40,6 @@ class CityGenSettings(bpy.types.PropertyGroup):
     shoulder_blend: FloatProperty(name="Shoulder Blend", default=20, min=1,
                                   unit='LENGTH',
                                   description="Width of the slope back to the ground")
-    extra_highways: IntProperty(name="Extra Highways", default=0, min=0)
     merge_gap: FloatProperty(name="Merge Distance", default=30, min=0, unit='LENGTH',
                              description="Cities whose edges are closer than this merge")
     markings: BoolProperty(name="Lane Markings", default=True)

@@ -50,10 +50,10 @@ class CITYGEN_OT_demo(bpy.types.Operator):
 
         for x, y, r in ((-260, -200, 130), (-90, -150, 100), (240, 220, 140)):
             empty = bpy.data.objects.new("City", None)
-            empty.empty_display_size = 20
             scene.collection.objects.link(empty)
             empty.parent = terrain
             empty.location = (x, y, 40)
-            empty.citygen_radius = r
+            context.view_layer.update()
+            empty.citygen_city_radius = r
         context.view_layer.update()
         return {'FINISHED'}

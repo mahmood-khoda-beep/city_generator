@@ -4,7 +4,32 @@ from collections import defaultdict
 import math
 from mathutils import Vector
 
+from .constants import CITY
 from .geometry import seg_dist
+
+
+def world_scale(empty):
+    scale = empty.matrix_world.to_scale()
+    return max(abs(scale.x), abs(scale.y)) or 1.0
+
+
+def get_radius(empty):
+    """The city radius is the size of the sphere as seen in the viewport."""
+    if not empty.get(CITY):  # made by an older version, not converted yet
+        return empty.citygen_radius
+    return empty.empty_display_size * world_scale(empty)
+
+
+def set_radius(empty, radius):
+    empty.empty_display_type = 'SPHERE'
+    empty.empty_display_size = radius / world_scale(empty)
+    empty[CITY] = True
+
+
+def make_sphere(empty):
+    """Turn a plain empty into a city sphere, keeping its stored radius."""
+    if not empty.get(CITY):
+        set_radius(empty, empty.citygen_radius)
 
 
 def get_city_empties(terrain_obj):

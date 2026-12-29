@@ -8,7 +8,7 @@ A Blender add-on that builds cities on your terrain. Place empties where you wan
 Created by Claude (Anthropic's AI), with direction and testing by [@mahmood-khoda-beep](https://github.com/mahmood-khoda-beep).
 
 ## Features
-- **One city per empty**, with its own radius. Rotate the empty to rotate its street grid.
+- **One city per sphere empty**, with its own radius and number of highway connections. Rotate the empty to rotate its street grid.
 - **City merging** when cities are close or overlap.
 - **Highways** that link the cities and avoid steep ground and city blocks.
 - **Terrain cut and fill** under highways and junctions. Your original terrain mesh is not edited.
@@ -21,7 +21,7 @@ Created by Claude (Anthropic's AI), with direction and testing by [@mahmood-khod
 Blender 3.6 or newer.
 
 ## Install
-1. Download [`city_generator-5.0.2.zip`](releases/city_generator-5.0.2.zip). Do not unzip it.
+1. Download [`city_generator-5.1.0.zip`](releases/city_generator-5.1.0.zip). Do not unzip it.
 2. In Blender: **Edit > Preferences > Add-ons > Install from Disk** (**Install...** on older versions).
 3. Enable **Terrain City Generator**.
 
@@ -35,8 +35,11 @@ To use your own scene:
 2. Put your building models in a collection. Each building's front should face its local **-Y** axis.
 3. In the panel, pick the **Terrain** and the **Buildings** collection.
 4. Move the 3D cursor onto the terrain and click **Add City at 3D Cursor**. Repeat for each city.
-5. Select a city empty to set its **City Radius**.
+5. Select a city sphere and set its **City Radius** and **Connections** in the **City Properties** panel. Scaling the sphere also changes the radius.
 6. Click **Generate Cities**.
+
+## Highway connections
+**Connections** is the most highways a city can have. Nearby cities are linked first, so a city may get fewer if the others have none to spare. Set 0 for no highway. Merged cities count as one and use the largest value among them. Highways running side by side share one road.
 
 ## Hand-drawn roads
 Parent a curve object to the terrain to turn it into a road. Select it to set **Road Width** (0 uses the street width). A road at least as wide as **Highway Width** is treated as a highway.
@@ -45,7 +48,7 @@ Parent a curve object to the terrain to turn it into a road. Select it to set **
 | Group | What you can change |
 |---|---|
 | Cities | Seed, block size, street width, maximum street slope, merge distance |
-| Highways | Width, maximum grade, hill smoothing, shoulder blend, slope avoidance, extra links |
+| Highways | Width, maximum grade, hill smoothing, shoulder blend, slope avoidance |
 | Buildings | Scale, gap, setback, tall centre, maximum foundation, front rotation |
 | Road Curves | Street and highway profiles, corner radius, point distance, road lift, skirt depth, markings |
 

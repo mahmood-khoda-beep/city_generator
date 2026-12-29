@@ -45,12 +45,11 @@ class CITYGEN_OT_add_city(bpy.types.Operator):
             self.report({'ERROR'}, "Pick a terrain first")
             return {'CANCELLED'}
         empty = bpy.data.objects.new("City", None)
-        empty.empty_display_type = 'PLAIN_AXES'
-        empty.empty_display_size = 20
         context.collection.objects.link(empty)
         empty.parent = terrain
         context.view_layer.update()
         empty.matrix_world = Matrix.Translation(context.scene.cursor.location)
+        empty.citygen_city_radius = 120
         for obj in context.selected_objects:
             obj.select_set(False)
         empty.select_set(True)

@@ -67,26 +67,47 @@ def astar(terrain, cities, start, goal, s):
     return pts
 
 
-def highway_links(cities, extra):
-    """Spanning tree (every city reachable) plus a few shortcut links."""
+def highway_links(cities, limits):
+    """
+    City pairs to join by highway, nearest first, with no city exceeding its
+    number of connections. Every city is reached first, spare connections
+    are used afterwards.
+    """
     pairs = sorted(((a.center - b.center).length, i, j)
                    for i, a in enumerate(cities)
                    for j, b in enumerate(cities) if i < j)
     parent = list(range(len(cities)))
+    free = list(limits)
+    spare = list(limits)  # free connections of each group, stored at its root
+    groups = len(cities)
 
     def find(i):
         while parent[i] != i:
             i = parent[i]
         return i
 
-    tree, rest = [], []
+    links = []
+
+    def link(i, j):
+        links.append((i, j))
+        free[i] -= 1
+        free[j] -= 1
+
     for _, i, j in pairs:
-        if find(i) != find(j):
-            parent[find(i)] = find(j)
-            tree.append((i, j))
-        else:
-            rest.append((i, j))
-    return tree + rest[:extra]
+        a, b = find(i), find(j)
+        if a == b or not free[i] or not free[j]:
+            continue
+        # do not close a group off while other cities still need to reach it
+        if groups > 2 and spare[a] + spare[b] - 2 == 0:
+            continue
+        link(i, j)
+        parent[a] = b
+        spare[b] += spare[a] - 2
+        groups -= 1
+    for _, i, j in pairs:
+        if (i, j) not in links and free[i] and free[j]:
+            link(i, j)
+    return links
 
 
 def follow_existing(path, built, reach):
