@@ -207,6 +207,8 @@ def build_surface(terrain, polys, offset):
     """
     Triangulate the junction outlines together with the terrain edges, so the
     surface lies exactly on the ground and overlapping outlines stay one mesh.
+    Returns (verts, faces, outline faces). The outline faces also hold the
+    zero-area triangles: without them kerb_lines sees cracks as holes.
     """
     verts, outline = [], []
     for q in polys:
@@ -244,14 +246,12 @@ def build_surface(terrain, polys, offset):
         near = grid.get((math.floor(mid.x / cell), math.floor(mid.y / cell)), ())
         covered.append(bool(near) and polys_distance(mid, near) <= 0.01)
     fill_holes(co, tris, covered)
-    used, out, kept = {}, [], []
+    used, out, kept, whole = {}, [], [], []
     for tri, keep in zip(tris, covered):
         if not keep:
             continue
         a, b, c = (co[i] for i in tri)
         area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-        if abs(area) < 1e-5:
-            continue
         for i in tri:
             if i not in used:
                 used[i] = len(out)
@@ -259,5 +259,7 @@ def build_surface(terrain, polys, offset):
                 out.append(Vector((p.x, p.y,
                                    terrain.height_or_near(p.x, p.y) + offset)))
         face = [used[i] for i in tri]
-        kept.append(face if area > 0 else face[::-1])
-    return out, kept
+        whole.append(face)
+        if abs(area) >= 1e-5:  # leave slivers out of the mesh
+            kept.append(face if area > 0 else face[::-1])
+    return out, kept, whole

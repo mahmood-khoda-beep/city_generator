@@ -152,9 +152,9 @@ def generate(context):
     kerbs = []
     polys = [poly for shape in shapes for poly in shape["polys"]]
     if polys:
-        verts, faces = build_surface(terrain, polys, lift)
+        verts, faces, whole = build_surface(terrain, polys, lift)
         mesh_object("CG Junction Surfaces", verts, faces, [asphalt], out)
-        kerbs = kerb_lines(verts, faces, shapes)
+        kerbs = kerb_lines(verts, whole, shapes)
     if kerbs:
         kerb = profile_object("CG Auto Kerb", [(-0.2, -depth), (-0.2, 0.15),
                                                (0.2, 0.15), (0.2, -depth)])

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Terrain City Generator",
     "author": "Claude",
-    "version": (5, 0, 0),
+    "version": (5, 0, 1),
     "blender": (3, 6, 0),
     "location": "3D View > Sidebar (N) > City",
     "description": "Cities from empties on a terrain, merged when close, linked by highways",

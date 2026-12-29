@@ -3,7 +3,7 @@
 Blender add-on: cities from empties on a terrain, merged when close, linked by highways.
 
 ## Install
-1. Download `releases/city_generator-5.0.0.zip` (do not unzip it).
+1. Download `releases/city_generator-5.0.1.zip` (do not unzip it).
 2. In Blender: Edit > Preferences > Add-ons > Install from Disk (Install... on older versions).
 3. Enable "Terrain City Generator". The panel is in the 3D View sidebar (N) > City.
 
