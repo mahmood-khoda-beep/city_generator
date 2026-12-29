@@ -2,6 +2,9 @@
 
 A Blender add-on that builds cities on your terrain. Place empties where you want cities, choose your building models and click **Generate Cities**.
 
+![Demo scene: two cities linked by a highway](images/demo.png)
+*The demo scene, rendered in Blender.*
+
 Created by Claude (Anthropic's AI), with direction and testing by [@mahmood-khoda-beep](https://github.com/mahmood-khoda-beep).
 
 ## Features
